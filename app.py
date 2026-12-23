@@ -103,17 +103,29 @@ def load_and_split_pdf(pdf_bytes: bytes, file_name: str):
 
         splitter = RecursiveCharacterTextSplitter(chunk_size=1400, chunk_overlap=120)
         chunks = splitter.split_documents(documents)
-        return documents, chunks
+        return chunks
     finally:
         if os.path.exists(tmp_path):
             os.remove(tmp_path)
 
 
 @st.cache_resource(show_spinner=False)
-def build_vectorstore_cached(pdf_hash: str, pdf_bytes: bytes, file_name: str):
-    embeddings = get_embeddings()
-    documents, chunks = load_and_split_pdf(pdf_bytes, file_name)
+def get_cached_store_holder(pdf_hash: str):
+    # Platzhalter-Objekt im Resource-Cache, damit Chroma nur einmal pro PDF-Hash existiert
+    return {"vectorstore": None, "chunks": 0}
 
+
+def build_vectorstore_with_progress(pdf_hash: str, pdf_bytes: bytes, file_name: str):
+    holder = get_cached_store_holder(pdf_hash)
+    if holder["vectorstore"] is not None:
+        return holder["vectorstore"], holder["chunks"]
+
+    status_box = st.empty()
+    progress = st.progress(0.05, text="5% – Lade lokales Embedding-Modell...")
+    embeddings = get_embeddings()
+
+    progress.progress(0.15, text="15% – Lese PDF und zerlege in Chunks...")
+    chunks = load_and_split_pdf(pdf_bytes, file_name)
     if not chunks:
         raise ValueError("Im PDF konnte kein extrahierbarer Text gefunden werden.")
 
@@ -124,11 +136,26 @@ def build_vectorstore_cached(pdf_hash: str, pdf_bytes: bytes, file_name: str):
 
     batch_size = 24
     total = len(chunks)
+    status_box.info(f"Erstelle Vektordatenbank für **{file_name}** ({total} Chunks)...")
+
     for i in range(0, total, batch_size):
         vectorstore.add_documents(chunks[i : i + batch_size])
+        done = min(i + batch_size, total)
+        ratio = 0.15 + 0.85 * (done / total)
+        pct = int(ratio * 100)
+        progress.progress(
+            min(ratio, 1.0),
+            text=f"{pct}% – Vektoren erstellt: {done}/{total} Chunks",
+        )
 
-    del documents
+    del chunks
     gc.collect()
+
+    holder["vectorstore"] = vectorstore
+    holder["chunks"] = total
+
+    status_box.success(f"Vektordatenbank bereit ({total} Chunks).")
+    progress.empty()
     return vectorstore, total
 
 
@@ -150,10 +177,9 @@ else:
 pdf_hash = hashlib.sha256(pdf_bytes).hexdigest()[:16]
 
 try:
-    with st.spinner(f"Erstelle Vektordatenbank für {pdf_name}..."):
-        vectorstore, chunk_anzahl = build_vectorstore_cached(
-            pdf_hash, pdf_bytes, pdf_name
-        )
+    vectorstore, chunk_anzahl = build_vectorstore_with_progress(
+        pdf_hash, pdf_bytes, pdf_name
+    )
 except Exception as e:
     st.error(f"Fehler beim Aufbau der Vektordatenbank: {type(e).__name__} – {e}")
     st.stop()
