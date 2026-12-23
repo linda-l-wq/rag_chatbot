@@ -1,10 +1,10 @@
 import os
 import tempfile
-import time
 import streamlit as st
 from langchain_chroma import Chroma
 from langchain_community.document_loaders import PyPDFLoader
-from langchain_google_genai import ChatGoogleGenerativeAI, GoogleGenerativeAIEmbeddings
+from langchain_google_genai import ChatGoogleGenerativeAI
+from langchain_huggingface import HuggingFaceEmbeddings
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 try:
@@ -21,32 +21,13 @@ if not api_key:
 os.environ["GOOGLE_API_KEY"] = api_key
 
 DEFAULT_PDF_PATH = "testfragen_skript.pdf"
-MAX_TEST_CHUNKS = 5
 
 st.set_page_config(page_title="Skript-RAG", layout="wide")
 st.title("Prompt-Engineering-Skript – RAG Dashboard")
 
-st.markdown(
-    """
-    <style>
-    div[data-testid="stProgress"] > div > div {
-        height: 18px;
-        border-radius: 999px;
-    }
-    div[data-testid="stProgress"] > div > div > div {
-        background: linear-gradient(90deg, #0f766e, #16a34a);
-        border-radius: 999px;
-    }
-    </style>
-    """,
-    unsafe_allow_html=True,
-)
 
-
-@st.cache_resource(show_spinner=False)
-def build_vectorstore_from_bytes(pdf_bytes: bytes, file_name: str, key: str):
-    os.environ["GOOGLE_API_KEY"] = key
-
+@st.cache_resource(show_spinner="Lade lokales Embedding-Modell und erstelle Vektordatenbank...")
+def build_vectorstore_from_bytes(pdf_bytes: bytes, file_name: str):
     with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp:
         tmp.write(pdf_bytes)
         tmp_path = tmp.name
@@ -60,55 +41,16 @@ def build_vectorstore_from_bytes(pdf_bytes: bytes, file_name: str, key: str):
         splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=150)
         chunks = splitter.split_documents(documents)
 
-        # Testweise auf die ersten 5 Chunks begrenzen, um 429-Limits zu prüfen
-        chunks = chunks[:MAX_TEST_CHUNKS]
+        # Läuft lokal ohne API-Rate-Limit (unterstützt Deutsch & Englisch)
+        embeddings = HuggingFaceEmbeddings(
+            model_name="sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
+        )
 
-        embeddings = GoogleGenerativeAIEmbeddings(model="models/gemini-embedding-001")
-        vectorstore = Chroma(
+        vectorstore = Chroma.from_documents(
+            documents=chunks,
+            embedding=embeddings,
             collection_name="repo_pdf_rag",
-            embedding_function=embeddings,
         )
-
-        status_box = st.empty()
-        progress = st.progress(0, text="Starte Embedding-Lauf...")
-        status_box.info(
-            f"**{file_name}** wird in Vektoren übersetzt (Test-Limit: {len(chunks)} Chunks) – bitte Tab offen lassen."
-        )
-
-        batch_size = 5
-        for i in range(0, len(chunks), batch_size):
-            batch = chunks[i : i + batch_size]
-
-            for attempt in range(3):
-                try:
-                    vectorstore.add_documents(batch)
-                    break
-                except Exception as e:
-                    if "429" in str(e) or "RESOURCE_EXHAUSTED" in str(e):
-                        wait_s = 65 * (attempt + 1)
-                        status_box.warning(
-                            f"Rate-Limit (429) erreicht – Pause für {wait_s}s "
-                            f"(Versuch {attempt + 1}/3)..."
-                        )
-                        time.sleep(wait_s)
-                    else:
-                        raise
-
-            done = min(i + batch_size, len(chunks))
-            pct = int((done / max(len(chunks), 1)) * 100)
-            progress.progress(
-                done / max(len(chunks), 1),
-                text=f"**{pct}%** – Embeddings: {done}/{len(chunks)} Chunks",
-            )
-            if done < len(chunks):
-                status_box.info(
-                    f"Kurze Pause (25s) zum Schutz vor Rate-Limits… ({done}/{len(chunks)})"
-                )
-                time.sleep(25)
-
-        status_box.success(f"Vektordatenbank fertig ({len(chunks)} Chunks im Testlauf).")
-        progress.empty()
-
         return vectorstore, len(documents), len(chunks)
     finally:
         if os.path.exists(tmp_path):
@@ -132,10 +74,10 @@ else:
 
 try:
     vectorstore, seiten_anzahl, chunk_anzahl = build_vectorstore_from_bytes(
-        pdf_bytes, pdf_name, api_key
+        pdf_bytes, pdf_name
     )
 except Exception as e:
-    st.error(f"Embedding-Fehler: {type(e).__name__} – {e}")
+    st.error(f"Fehler beim Aufbau der Vektordatenbank: {type(e).__name__} – {e}")
     st.stop()
 
 st.sidebar.success(f"Aktiv: {pdf_name} ({seiten_anzahl} Seiten / {chunk_anzahl} Chunks)")
