@@ -1,6 +1,6 @@
 streamlit
 langchain-chroma
-langchain-google-genai
+langchain-google-genai>=2.0.0
 langchain-community
 langchain-text-splitters
 pypdf
