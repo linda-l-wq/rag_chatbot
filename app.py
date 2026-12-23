@@ -29,7 +29,7 @@ DEFAULT_PDF_PATH = "testfragen_skript.pdf"
 MODEL_NAME = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
 
 st.set_page_config(page_title="Skript-RAG", layout="wide")
-st.title("Prompt-Engineering-Skript – RAG Dashboard")
+st.title("Chat Bot: Prompt-Engineering – RAG Dashboard")
 
 st.markdown(
     """
