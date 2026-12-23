@@ -25,8 +25,24 @@ DEFAULT_PDF_PATH = "testfragen_skript.pdf"
 st.set_page_config(page_title="Skript-RAG", layout="wide")
 st.title("Prompt-Engineering-Skript – RAG Dashboard")
 
+st.markdown(
+    """
+    <style>
+    div[data-testid="stProgress"] > div > div {
+        height: 18px;
+        border-radius: 999px;
+    }
+    div[data-testid="stProgress"] > div > div > div {
+        background: linear-gradient(90deg, #0f766e, #16a34a);
+        border-radius: 999px;
+    }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
 
-@st.cache_resource(show_spinner="Erstelle Vektordatenbank aus PDF...")
+
+@st.cache_resource(show_spinner=False)
 def build_vectorstore_from_bytes(pdf_bytes: bytes, file_name: str, key: str):
     os.environ["GOOGLE_API_KEY"] = key
 
@@ -49,8 +65,13 @@ def build_vectorstore_from_bytes(pdf_bytes: bytes, file_name: str, key: str):
             embedding_function=embeddings,
         )
 
+        status_box = st.empty()
+        progress = st.progress(0, text="Starte Embedding-Lauf...")
+        status_box.info(
+            f"**{file_name}** wird in Vektoren übersetzt – bitte Tab offen lassen."
+        )
+
         batch_size = 10
-        progress = st.progress(0, text="Berechne Embeddings...")
         for i in range(0, len(chunks), batch_size):
             batch = chunks[i : i + batch_size]
 
@@ -61,18 +82,27 @@ def build_vectorstore_from_bytes(pdf_bytes: bytes, file_name: str, key: str):
                 except Exception as e:
                     if "429" in str(e) or "RESOURCE_EXHAUSTED" in str(e):
                         wait_s = 65 * (attempt + 1)
-                        progress.progress(
-                            min(i / max(len(chunks), 1), 1.0),
-                            text=f"Rate-Limit (429) – warte {wait_s}s...",
+                        status_box.warning(
+                            f"Rate-Limit (429) erreicht – Pause für {wait_s}s "
+                            f"(Versuch {attempt + 1}/3)..."
                         )
                         time.sleep(wait_s)
                     else:
                         raise
 
             done = min(i + batch_size, len(chunks))
-            progress.progress(done / max(len(chunks), 1), text=f"Embeddings: {done}/{len(chunks)}")
+            pct = int((done / max(len(chunks), 1)) * 100)
+            progress.progress(
+                done / max(len(chunks), 1),
+                text=f"**{pct}%** – Embeddings: {done}/{len(chunks)} Chunks",
+            )
             if done < len(chunks):
+                status_box.info(
+                    f"Kurze Pause (25s) zum Schutz vor Rate-Limits… ({done}/{len(chunks)})"
+                )
                 time.sleep(25)
+
+        status_box.success(f"Vektordatenbank fertig ({len(chunks)} Chunks).")
         progress.empty()
 
         return vectorstore, len(documents), len(chunks)
@@ -91,7 +121,9 @@ elif os.path.exists(DEFAULT_PDF_PATH):
         pdf_bytes = f.read()
     pdf_name = os.path.basename(DEFAULT_PDF_PATH)
 else:
-    st.warning(f"Kein Standard-PDF unter `{DEFAULT_PDF_PATH}` gefunden. Bitte ein PDF hochladen.")
+    st.warning(
+        f"Kein Standard-PDF unter `{DEFAULT_PDF_PATH}` gefunden. Bitte ein PDF hochladen."
+    )
     st.stop()
 
 try:
