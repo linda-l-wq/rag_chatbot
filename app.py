@@ -21,6 +21,7 @@ if not api_key:
 os.environ["GOOGLE_API_KEY"] = api_key
 
 DEFAULT_PDF_PATH = "testfragen_skript.pdf"
+MAX_TEST_CHUNKS = 5
 
 st.set_page_config(page_title="Skript-RAG", layout="wide")
 st.title("Prompt-Engineering-Skript – RAG Dashboard")
@@ -59,6 +60,9 @@ def build_vectorstore_from_bytes(pdf_bytes: bytes, file_name: str, key: str):
         splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=150)
         chunks = splitter.split_documents(documents)
 
+        # Testweise auf die ersten 5 Chunks begrenzen, um 429-Limits zu prüfen
+        chunks = chunks[:MAX_TEST_CHUNKS]
+
         embeddings = GoogleGenerativeAIEmbeddings(model="models/gemini-embedding-001")
         vectorstore = Chroma(
             collection_name="repo_pdf_rag",
@@ -68,10 +72,10 @@ def build_vectorstore_from_bytes(pdf_bytes: bytes, file_name: str, key: str):
         status_box = st.empty()
         progress = st.progress(0, text="Starte Embedding-Lauf...")
         status_box.info(
-            f"**{file_name}** wird in Vektoren übersetzt – bitte Tab offen lassen."
+            f"**{file_name}** wird in Vektoren übersetzt (Test-Limit: {len(chunks)} Chunks) – bitte Tab offen lassen."
         )
 
-        batch_size = 10
+        batch_size = 5
         for i in range(0, len(chunks), batch_size):
             batch = chunks[i : i + batch_size]
 
@@ -102,7 +106,7 @@ def build_vectorstore_from_bytes(pdf_bytes: bytes, file_name: str, key: str):
                 )
                 time.sleep(25)
 
-        status_box.success(f"Vektordatenbank fertig ({len(chunks)} Chunks).")
+        status_box.success(f"Vektordatenbank fertig ({len(chunks)} Chunks im Testlauf).")
         progress.empty()
 
         return vectorstore, len(documents), len(chunks)
