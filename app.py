@@ -4,7 +4,9 @@ import tempfile
 import streamlit as st
 from langchain_chroma import Chroma
 from langchain_community.document_loaders import PyPDFLoader
-from langchain_core.documents import Document
+from langchain_core.output_parsers import StrOutputParser
+from langchain_core.prompts import ChatPromptTemplate
+from langchain_core.runnables import RunnableLambda, RunnablePassthrough
 from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_huggingface import HuggingFaceEmbeddings
 from langchain_text_splitters import RecursiveCharacterTextSplitter
@@ -70,6 +72,13 @@ def deduplicate_docs(docs):
     return unique
 
 
+def format_docs(docs) -> str:
+    return "\n\n".join(
+        f"[Quelle: {d.metadata.get('source', 'unbekannt')}, Seite {d.metadata.get('page', '?')}]\n{d.page_content}"
+        for d in docs
+    )
+
+
 @st.cache_resource(show_spinner=False)
 def get_embeddings():
     return HuggingFaceEmbeddings(model_name=MODEL_NAME)
@@ -96,7 +105,7 @@ def load_and_split_pdf(pdf_bytes: bytes, file_name: str):
 
 def build_vectorstore_with_progress(pdf_bytes: bytes, file_name: str):
     pdf_hash = hashlib.sha256(pdf_bytes).hexdigest()[:16]
-    cache_key = f"rag_store_{MODEL_NAME}_{pdf_hash}"
+    cache_key = f"rag_lc_store_{MODEL_NAME}_{pdf_hash}"
 
     if cache_key in st.session_state:
         return st.session_state[cache_key]
@@ -112,7 +121,7 @@ def build_vectorstore_with_progress(pdf_bytes: bytes, file_name: str):
         raise ValueError("Im PDF konnte kein extrahierbarer Text gefunden werden.")
 
     vectorstore = Chroma(
-        collection_name=f"pdf_{pdf_hash}",
+        collection_name=f"pdf_lc_{pdf_hash}",
         embedding_function=embeddings,
     )
 
@@ -122,14 +131,7 @@ def build_vectorstore_with_progress(pdf_bytes: bytes, file_name: str):
 
     for i in range(0, total, batch_size):
         batch = chunks[i : i + batch_size]
-        texts_for_embed = [f"passage: {d.page_content}" for d in batch]
-        vectors = embeddings.embed_documents(texts_for_embed)
-        vectorstore._collection.add(
-            ids=[f"{pdf_hash}_{i + j}" for j in range(len(batch))],
-            documents=[d.page_content for d in batch],
-            metadatas=[d.metadata for d in batch],
-            embeddings=vectors,
-        )
+        vectorstore.add_documents(batch)
 
         done = min(i + batch_size, total)
         ratio = 0.15 + 0.85 * (done / total)
@@ -173,46 +175,43 @@ except Exception as e:
 st.sidebar.success(f"Aktiv: {pdf_name} ({seiten_anzahl} Seiten / {chunk_anzahl} Chunks)")
 
 llm = ChatGoogleGenerativeAI(model="models/gemini-3.5-flash-lite")
-embeddings = get_embeddings()
-
 k = st.sidebar.slider("Anzahl Treffer (k)", min_value=1, max_value=8, value=5)
-frage = st.text_input("Deine Frage an das PDF:")
 
-if frage:
-    query_vec = embeddings.embed_query(f"query: {frage}")
-    raw_results = vectorstore._collection.query(
-        query_embeddings=[query_vec],
-        n_results=max(12, k * 3),
-        include=["documents", "metadatas"],
-    )
+retriever = vectorstore.as_retriever(
+    search_type="mmr",
+    search_kwargs={"k": k, "fetch_k": max(12, k * 3)},
+)
 
-    docs = [
-        Document(page_content=text, metadata=meta or {})
-        for text, meta in zip(
-            raw_results.get("documents", [[]])[0],
-            raw_results.get("metadatas", [[]])[0],
-        )
-    ]
-
-    treffer = deduplicate_docs(docs)[:k]
-
-    kontext = "\n\n".join(
-        f"[Quelle: {d.metadata.get('source', 'unbekannt')}, Seite {d.metadata.get('page', '?')}]\n{d.page_content}"
-        for d in treffer
-    )
-    prompt = f"""
+prompt = ChatPromptTemplate.from_template(
+    """
 Du bist ein Lernassistent für Prompt Engineering.
 Beantworte die Frage als einzige, saubere und zusammenhängende Antwort ohne Quellenlisten oder Chunk-Aufzählungen.
 Nutze primär den folgenden Kontext; wenn ein Punkt dort nicht explizit definiert ist, fasse kurz zusammen, was aus dem Text ableitbar ist.
 
 Kontext:
-{kontext}
+{context}
 
 Frage:
-{frage}
+{question}
 """
+)
+
+rag_chain = (
+    {
+        "context": retriever | RunnableLambda(deduplicate_docs) | RunnableLambda(format_docs),
+        "question": RunnablePassthrough(),
+    }
+    | prompt
+    | llm
+    | RunnableLambda(extract_text)
+    | StrOutputParser()
+)
+
+frage = st.text_input("Deine Frage an das PDF:")
+
+if frage:
     with st.spinner("Suche und formuliere Antwort..."):
-        antwort = llm.invoke(prompt)
+        antwort = rag_chain.invoke(frage)
 
     st.subheader("Antwort")
-    st.write(extract_text(antwort.content))
+    st.write(antwort)
