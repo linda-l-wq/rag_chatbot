@@ -1,3 +1,4 @@
+import gc
 import hashlib
 import os
 import tempfile
@@ -25,7 +26,7 @@ if not api_key:
 os.environ["GOOGLE_API_KEY"] = api_key
 
 DEFAULT_PDF_PATH = "testfragen_skript.pdf"
-MODEL_NAME = "intfloat/multilingual-e5-base"
+MODEL_NAME = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
 
 st.set_page_config(page_title="Skript-RAG", layout="wide")
 st.title("Prompt-Engineering-Skript – RAG Dashboard")
@@ -82,7 +83,11 @@ def format_docs(docs) -> str:
 
 @st.cache_resource(show_spinner=False)
 def get_embeddings():
-    return HuggingFaceEmbeddings(model_name=MODEL_NAME)
+    return HuggingFaceEmbeddings(
+        model_name=MODEL_NAME,
+        model_kwargs={"device": "cpu"},
+        encode_kwargs={"batch_size": 16, "normalize_embeddings": True},
+    )
 
 
 def load_and_split_pdf(pdf_bytes: bytes, file_name: str):
@@ -96,7 +101,7 @@ def load_and_split_pdf(pdf_bytes: bytes, file_name: str):
         for doc in documents:
             doc.metadata["source"] = file_name
 
-        splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=150)
+        splitter = RecursiveCharacterTextSplitter(chunk_size=1400, chunk_overlap=120)
         chunks = splitter.split_documents(documents)
         return documents, chunks
     finally:
@@ -104,50 +109,27 @@ def load_and_split_pdf(pdf_bytes: bytes, file_name: str):
             os.remove(tmp_path)
 
 
-def build_vectorstore_with_progress(pdf_bytes: bytes, file_name: str):
-    pdf_hash = hashlib.sha256(pdf_bytes).hexdigest()[:16]
-    cache_key = f"rag_lc_store_{MODEL_NAME}_{pdf_hash}"
-
-    if cache_key in st.session_state:
-        return st.session_state[cache_key]
-
-    status_box = st.empty()
-    progress = st.progress(0.05, text="5% – Lade lokales Embedding-Modell...")
+@st.cache_resource(show_spinner=False)
+def build_vectorstore_cached(pdf_hash: str, pdf_bytes: bytes, file_name: str):
     embeddings = get_embeddings()
-
-    progress.progress(0.15, text="15% – Lese PDF und zerlege in Chunks...")
     documents, chunks = load_and_split_pdf(pdf_bytes, file_name)
 
     if not chunks:
         raise ValueError("Im PDF konnte kein extrahierbarer Text gefunden werden.")
 
     vectorstore = Chroma(
-        collection_name=f"pdf_lc_{pdf_hash}",
+        collection_name="active_pdf_rag",
         embedding_function=embeddings,
     )
 
-    batch_size = 32
+    batch_size = 24
     total = len(chunks)
-    status_box.info(f"Erstelle Vektordatenbank für **{file_name}** ({total} Chunks)...")
-
     for i in range(0, total, batch_size):
-        batch = chunks[i : i + batch_size]
-        vectorstore.add_documents(batch)
+        vectorstore.add_documents(chunks[i : i + batch_size])
 
-        done = min(i + batch_size, total)
-        ratio = 0.15 + 0.85 * (done / total)
-        pct = int(ratio * 100)
-        progress.progress(
-            min(ratio, 1.0),
-            text=f"{pct}% – Vektoren erstellt: {done}/{total} Chunks",
-        )
-
-    status_box.success(f"Vektordatenbank bereit ({len(documents)} Seiten / {total} Chunks).")
-    progress.empty()
-
-    result = (vectorstore, len(documents), total)
-    st.session_state[cache_key] = result
-    return result
+    del documents
+    gc.collect()
+    return vectorstore, total
 
 
 uploaded_file = st.file_uploader("Optional: anderes PDF hochladen", type=["pdf"])
@@ -165,22 +147,25 @@ else:
     )
     st.stop()
 
+pdf_hash = hashlib.sha256(pdf_bytes).hexdigest()[:16]
+
 try:
-    vectorstore, seiten_anzahl, chunk_anzahl = build_vectorstore_with_progress(
-        pdf_bytes, pdf_name
-    )
+    with st.spinner(f"Erstelle Vektordatenbank für {pdf_name}..."):
+        vectorstore, chunk_anzahl = build_vectorstore_cached(
+            pdf_hash, pdf_bytes, pdf_name
+        )
 except Exception as e:
     st.error(f"Fehler beim Aufbau der Vektordatenbank: {type(e).__name__} – {e}")
     st.stop()
 
-st.sidebar.success(f"Aktiv: {pdf_name} ({seiten_anzahl} Seiten / {chunk_anzahl} Chunks)")
+st.sidebar.success(f"Aktiv: {pdf_name} ({chunk_anzahl} Chunks)")
 
 llm = ChatGoogleGenerativeAI(model="models/gemini-3.5-flash-lite")
-k = st.sidebar.slider("Anzahl Treffer (k)", min_value=1, max_value=8, value=5)
+k = st.sidebar.slider("Anzahl Treffer (k)", min_value=1, max_value=8, value=4)
 
 retriever = vectorstore.as_retriever(
     search_type="mmr",
-    search_kwargs={"k": k, "fetch_k": max(12, k * 3)},
+    search_kwargs={"k": k, "fetch_k": max(10, k * 2)},
 )
 
 prompt = ChatPromptTemplate.from_template(
