@@ -7,7 +7,7 @@ from langchain_chroma import Chroma
 from langchain_google_genai import ChatGoogleGenerativeAI, GoogleGenerativeAIEmbeddings
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
-DEFAULT_PDF_PATH = "data/testfragen_skript.pdf"
+DEFAULT_PDF_PATH = "testfragen_skript.pdf"
 
 st.set_page_config(page_title="Skript-RAG", layout="wide")
 st.title("Prompt-Engineering-Skript – RAG Dashboard")
