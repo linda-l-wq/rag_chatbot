@@ -2,30 +2,28 @@ import os
 import tempfile
 import time
 import streamlit as st
-from langchain_community.document_loaders import PyPDFLoader
 from langchain_chroma import Chroma
+from langchain_community.document_loaders import PyPDFLoader
 from langchain_google_genai import ChatGoogleGenerativeAI, GoogleGenerativeAIEmbeddings
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
-DEFAULT_PDF_PATH = "testfragen_skript.pdf"
-
-st.set_page_config(page_title="Skript-RAG", layout="wide")
-st.title("Prompt-Engineering-Skript – RAG Dashboard")
-
-# API-Key: Sidebar-Override zuerst (hilfreich, falls Secrets gerade klemmen)
 try:
     secret_key = st.secrets["GOOGLE_API_KEY"]
 except Exception:
     secret_key = ""
 
-sidebar_key = st.sidebar.text_input("GOOGLE_API_KEY (optional)", type="password").strip()
-api_key = sidebar_key or os.getenv("GOOGLE_API_KEY") or secret_key
+api_key = (os.getenv("GOOGLE_API_KEY") or secret_key).strip()
 
 if not api_key:
-    st.info("Bitte einen GOOGLE_API_KEY in den Secrets oder links in der Seitenleiste eingeben.")
+    st.error("Kein `GOOGLE_API_KEY` gefunden. Bitte in den Streamlit Secrets hinterlegen.")
     st.stop()
 
 os.environ["GOOGLE_API_KEY"] = api_key
+
+DEFAULT_PDF_PATH = "testfragen_skript.pdf"
+
+st.set_page_config(page_title="Skript-RAG", layout="wide")
+st.title("Prompt-Engineering-Skript – RAG Dashboard")
 
 
 @st.cache_resource(show_spinner="Erstelle Vektordatenbank aus PDF...")
@@ -51,11 +49,26 @@ def build_vectorstore_from_bytes(pdf_bytes: bytes, file_name: str, key: str):
             embedding_function=embeddings,
         )
 
-        batch_size = 20
+        batch_size = 10
         progress = st.progress(0, text="Berechne Embeddings...")
         for i in range(0, len(chunks), batch_size):
             batch = chunks[i : i + batch_size]
-            vectorstore.add_documents(batch)
+
+            for attempt in range(3):
+                try:
+                    vectorstore.add_documents(batch)
+                    break
+                except Exception as e:
+                    if "429" in str(e) or "RESOURCE_EXHAUSTED" in str(e):
+                        wait_s = 65 * (attempt + 1)
+                        progress.progress(
+                            min(i / max(len(chunks), 1), 1.0),
+                            text=f"Rate-Limit (429) – warte {wait_s}s...",
+                        )
+                        time.sleep(wait_s)
+                    else:
+                        raise
+
             done = min(i + batch_size, len(chunks))
             progress.progress(done / max(len(chunks), 1), text=f"Embeddings: {done}/{len(chunks)}")
             if done < len(chunks):
@@ -81,7 +94,14 @@ else:
     st.warning(f"Kein Standard-PDF unter `{DEFAULT_PDF_PATH}` gefunden. Bitte ein PDF hochladen.")
     st.stop()
 
-vectorstore, seiten_anzahl, chunk_anzahl = build_vectorstore_from_bytes(pdf_bytes, pdf_name, api_key)
+try:
+    vectorstore, seiten_anzahl, chunk_anzahl = build_vectorstore_from_bytes(
+        pdf_bytes, pdf_name, api_key
+    )
+except Exception as e:
+    st.error(f"Embedding-Fehler: {type(e).__name__} – {e}")
+    st.stop()
+
 st.sidebar.success(f"Aktiv: {pdf_name} ({seiten_anzahl} Seiten / {chunk_anzahl} Chunks)")
 
 llm = ChatGoogleGenerativeAI(model="models/gemini-3.5-flash-lite")
@@ -114,5 +134,8 @@ Frage:
 
     with st.expander("Verwendete Quellen / Chunks"):
         for i, doc in enumerate(treffer, 1):
-            st.markdown(f"**Treffer {i}** – `{doc.metadata.get('source')}` (Seite {doc.metadata.get('page', '?')})")
+            st.markdown(
+                f"**Treffer {i}** – `{doc.metadata.get('source')}` "
+                f"(Seite {doc.metadata.get('page', '?')})"
+            )
             st.caption(doc.page_content)
