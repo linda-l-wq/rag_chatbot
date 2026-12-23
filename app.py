@@ -26,6 +26,20 @@ st.set_page_config(page_title="Skript-RAG", layout="wide")
 st.title("Prompt-Engineering-Skript – RAG Dashboard")
 
 
+def extract_text(content) -> str:
+    if isinstance(content, str):
+        return content.strip()
+    if isinstance(content, list):
+        parts = []
+        for item in content:
+            if isinstance(item, dict) and item.get("type") == "text":
+                parts.append(item.get("text", ""))
+            elif hasattr(item, "text"):
+                parts.append(item.text)
+        return "\n".join(p for p in parts if p).strip()
+    return str(content).strip()
+
+
 @st.cache_resource(show_spinner="Lade lokales Embedding-Modell und erstelle Vektordatenbank...")
 def build_vectorstore_from_bytes(pdf_bytes: bytes, file_name: str):
     with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp:
@@ -41,7 +55,6 @@ def build_vectorstore_from_bytes(pdf_bytes: bytes, file_name: str):
         splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=150)
         chunks = splitter.split_documents(documents)
 
-        # Läuft lokal ohne API-Rate-Limit (unterstützt Deutsch & Englisch)
         embeddings = HuggingFaceEmbeddings(
             model_name="sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
         )
@@ -108,7 +121,7 @@ Frage:
         antwort = llm.invoke(prompt)
 
     st.subheader("Antwort")
-    st.write(antwort.content)
+    st.write(extract_text(antwort.content))
 
     with st.expander("Verwendete Quellen / Chunks"):
         for i, doc in enumerate(treffer, 1):
