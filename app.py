@@ -47,7 +47,8 @@ st.markdown(
 )
 
 
-def extract_text(content) -> str:
+def extract_text(msg) -> str:
+    content = getattr(msg, "content", msg)
     if isinstance(content, str):
         return content.strip()
     if isinstance(content, list):
